@@ -111,6 +111,7 @@ def pct(xs, p):
 def one(policy, seed, cap, link, host_gb, kw, recall_cost=None):
     tag, cname, n = write_inputs(seed, cap, link, host_gb, **kw)
     rid = f"{policy}_{tag}_{cap}_{link}_{host_gb}" + (f"_rc{recall_cost}" if recall_cost else "")
+    rid += os.environ.get("KVPOL_TAG", "")           # keeps concurrent checkouts from sharing output files
     out = f"outputs/kvplace/pol/{rid}"
     env = ["-e", f"KVPOL_POLICY={policy}", "-e", f"KVPOL_OUT={out}.stats.json",
            "-e", f"KVPROBE_OUT={out}.jsonl", "-e", f"KVPROBE_DFLASH=workloads/kvplace/pol_{tag}.json"]
