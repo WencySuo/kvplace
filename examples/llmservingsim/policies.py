@@ -192,8 +192,14 @@ def k_candidate(b, m, idx):
     # 2: within the reused group, evict from the least frequently requested document, tail first.
     # 3: among never-reused blocks, a known private suffix (past the document's shared depth)
     #    goes before the blocks of a document seen only once.
-    return (m.hits > 0, not is_private(m), doc_of(m).freq if m.hits else 0,
-            -m.depth if m.hits else 0, idx)
+    # 4: "reused" is judged by document history, not only per-block hits: Meta is dropped on
+    #    eviction, so recomputed blocks of a document seen before count as known unless they
+    #    lie past its observed shared depth. A document with no observed shared depth yet
+    #    (re-requested after full eviction) is not treated as private.
+    d = doc_of(m)
+    private = d.freq >= 2 and d.shared_depth >= 0 and m.depth > d.shared_depth
+    known = m.hits > 0 or (d.freq >= 2 and not private)
+    return (known, not private, d.freq if known else 0, -m.depth if known else 0, idx)
 
 
 POLICIES = {k[2:]: v for k, v in list(globals().items()) if k.startswith("k_")}
