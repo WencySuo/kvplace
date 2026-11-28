@@ -44,14 +44,12 @@ class Meta:
 
 
 class Doc:
-    __slots__ = ("freq", "last", "gap", "shared_depth", "dfreq", "dn")
+    __slots__ = ("freq", "last", "gap", "shared_depth")
 
     def __init__(self):
         self.freq = 0
         self.last = None
         self.gap = None        # EWMA of inter-arrival time, ns
-        self.dfreq = 0.0       # request count decayed with a half-life of HALF_LIFE requests
-        self.dn = 0
         self.shared_depth = -1  # deepest block index reused by a second request
 
 
@@ -77,13 +75,6 @@ def host_backed(m):
     if mgr is None or not mgr.lower_pools or m.coarse_key is None:
         return False
     return mgr.lower_pools[0].get_cached_block(m.coarse_key) is not None
-
-
-HALF_LIFE = 300.0
-
-
-def decayed(d):
-    return d.dfreq * 0.5 ** ((ctx.stats["requests"] - d.dn) / HALF_LIFE)
 
 
 def doc_of(m):
@@ -208,8 +199,7 @@ def k_candidate(b, m, idx):
     d = doc_of(m)
     private = d.freq >= 2 and d.shared_depth >= 0 and m.depth > d.shared_depth
     known = m.hits > 0 or (d.freq >= 2 and not private)
-    # 5: the known group is ordered by a request count decayed over 300 requests.
-    return (known, not private, decayed(d) if known else 0, -m.depth if known else 0, idx)
+    return (known, not private, d.freq if known else 0, -m.depth if known else 0, idx)
 
 
 POLICIES = {k[2:]: v for k, v in list(globals().items()) if k.startswith("k_")}
@@ -350,9 +340,6 @@ def mgr_allocate_slots(self, req, num_new_tokens, new_computed_blocks=None,
             if ctx.stats["requests"]:
                 ctx.mean_gap = ctx.now / ctx.stats["requests"]
             d.freq += 1
-            n = ctx.stats["requests"]
-            d.dfreq = d.dfreq * 0.5 ** ((n - d.dn) / HALF_LIFE) + 1.0
-            d.dn = n
             d.last = ctx.now
     result = _mgr_alloc(self, req, num_new_tokens, new_computed_blocks,
                         num_new_computed_tokens, num_lower_tier_tokens)
