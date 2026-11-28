@@ -159,7 +159,8 @@ def k_candidate(b, m, idx):
     # 2: within the reused group, evict from the least frequently requested document, tail first.
     # 3: among never-reused blocks, a known private suffix (past the document's shared depth)
     #    goes before the blocks of a document seen only once.
-    return (m.hits > 0, not is_private(m), doc_of(m).freq if m.hits else 0,
+    # 4: reused group ordered by predicted next use (EWMA inter-arrival), farthest first.
+    return (m.hits > 0, not is_private(m), -predicted_next(m) if m.hits else 0,
             -m.depth if m.hits else 0, idx)
 
 
