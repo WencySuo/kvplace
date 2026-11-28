@@ -72,14 +72,19 @@ def workload(seed, docs=24, n=300, alpha=0.9, rate=4.0, shift=False):
 def write_inputs(seed, cap, link, host_gb, **kw):
     work = UP / "workloads" / "kvplace"
     work.mkdir(parents=True, exist_ok=True)
-    tag = f"s{seed}" + ("_shift" if kw.get("shift") else "") + (f"_a{kw['alpha']}" if "alpha" in kw else "")
+    tag = (f"s{seed}_d{kw.get('docs', 24)}_n{kw.get('n', 300)}_a{kw.get('alpha', 0.9)}"
+           f"_r{kw.get('rate', 4.0)}" + ("_shift" if kw.get("shift") else ""))
     rows, accept = workload(seed, **kw)
-    with (work / f"pol_{tag}.jsonl").open("w") as f:
-        for r in rows:
-            f.write(json.dumps(r) + "\n")
-    with (work / f"pol_{tag}.json").open("w") as f:
-        json.dump({"acceptance_lengths": accept, "draft_ms": {"1": 8, "2": 10},
-                   "draft_kv_bytes_per_token": DRAFT_KV}, f)
+    def put(path, text):                          # atomic: runs in parallel share these files
+        if not path.exists():
+            tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{id(text)}.tmp")
+            tmp.write_text(text)
+            os.replace(tmp, path)
+
+    put(work / f"pol_{tag}.jsonl", "".join(json.dumps(r) + "\n" for r in rows))
+    put(work / f"pol_{tag}.json", json.dumps(
+        {"acceptance_lengths": accept, "draft_ms": {"1": 8, "2": 10},
+         "draft_kv_bytes_per_token": DRAFT_KV}))
     mem_gib = (WEIGHT_BYTES + cap * BLOCK_BYTES + BLOCK_BYTES // 2) / 2**30
     cluster = {
         "num_nodes": 1, "link_bw": 16, "link_latency": 20000,
@@ -94,8 +99,7 @@ def write_inputs(seed, cap, link, host_gb, **kw):
         }],
     }
     cname = f"kvpol_{cap}_{link}_{host_gb}.json"
-    with (UP / "configs" / "cluster" / cname).open("w") as f:
-        json.dump(cluster, f)
+    put(UP / "configs" / "cluster" / cname, json.dumps(cluster))
     return tag, cname, len(rows)
 
 

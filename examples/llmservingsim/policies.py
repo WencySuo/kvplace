@@ -33,13 +33,14 @@ BLOCK = 16
 
 
 class Meta:
-    __slots__ = ("depth", "root", "coarse_key", "hits", "last", "h")
+    __slots__ = ("depth", "root", "coarse_key", "hits", "last", "h", "parent")
 
     def __init__(self, depth, root, coarse_key, now):
         self.depth, self.root, self.coarse_key = depth, root, coarse_key
         self.hits = 0          # later requests that reused this block
         self.last = now        # last time a request took or released it
         self.h = 0.0           # GreedyDual priority
+        self.parent = None     # hash of the previous block in the chain
 
 
 class Doc:
@@ -148,6 +149,38 @@ def k_host_first(b, m, idx):
     return (not is_private(m), not host_backed(m), idx)
 
 
+def c_rec(m):
+    # Relative cost to recompute one block at this depth: fixed part plus an attention part
+    # that grows with context length (Pensieve's Cost(s, l); the slope is an assumed shape).
+    return 1.0 + m.depth * BLOCK / 2048
+
+
+def idle(m):
+    return max(ctx.now - (doc_of(m).last or 0), 1)
+
+
+def k_cost_idle(b, m, idx):
+    # Pensieve / RandomCompute: retention value = recompute cost / idle time, lowest first.
+    # Tail-restricted: documents are ranked by the value of their deepest block, then tail first.
+    return (1.0 / idle(m), -m.depth, idx)
+
+
+def k_cost_idle_hole(b, m, idx):
+    # Same score per block with no tail restriction, as in gap-tolerant systems. Cheap shallow
+    # blocks go first; under chained hashing everything behind them becomes unreachable.
+    return (c_rec(m) / idle(m), idx)
+
+
+def k_reuse_prob(b, m, idx):
+    # KVCache-in-the-wild: (fitted reuse probability at the current idle time, -offset).
+    d = doc_of(m)
+    theta = d.gap if d.gap is not None else (ctx.mean_gap or 1) * 4
+    return (round(2.718281828 ** (-idle(m) / theta), 3), -m.depth, idx)
+
+
+HOLE_POLICIES = {"cost_idle_hole"}
+
+
 def k_oracle(b, m, idx):
     # Belady: farthest actual next use first; never-used-again blocks sort first.
     return (-next_use(b.block_hash), -m.depth, idx)
@@ -185,6 +218,7 @@ def cache_full_blocks(self, block_hashes, blocks, num_cached_blocks, num_full_bl
             continue
         ci = factor * (i // factor) + factor - 1
         m = Meta(i, block_hashes[0], block_hashes[ci] if ci < len(block_hashes) else None, ctx.now)
+        m.parent = block_hashes[i - 1] if i else None
         ctx.meta[h] = m
         gd_touch(m)
 
@@ -227,6 +261,11 @@ def get_new_blocks(self, num_blocks):
     for idx, b in enumerate(free):
         m = ctx.meta.get(b.block_hash) if b.block_hash is not None else None
         if m is None or self.cached_block_hash_to_block.get(b.block_hash) is not b:
+            empty.append(b)
+        elif (POLICY in HOLE_POLICIES and m.parent is not None
+              and m.parent not in self.cached_block_hash_to_block):
+            ctx.stats["orphaned"] += 1          # unreachable: its chain was cut above it
+            ctx.meta.pop(b.block_hash, None)
             empty.append(b)
         else:
             cached.append((POLICIES[POLICY](b, m, idx), b, m))
