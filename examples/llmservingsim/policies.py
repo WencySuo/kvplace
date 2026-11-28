@@ -199,7 +199,10 @@ def k_candidate(b, m, idx):
     d = doc_of(m)
     private = d.freq >= 2 and d.shared_depth >= 0 and m.depth > d.shared_depth
     known = m.hits > 0 or (d.freq >= 2 and not private)
-    return (known, not private, d.freq if known else 0, -m.depth if known else 0, idx)
+    # 5: equally frequent documents are evicted one at a time (ordered by root hash) instead of
+    #    interleaving their tails, so a tie costs one document's prefix and not a slice of each.
+    return (known, not private, d.freq if known else 0, hash(m.root) if known else 0,
+            -m.depth if known else 0, idx)
 
 
 POLICIES = {k[2:]: v for k, v in list(globals().items()) if k.startswith("k_")}
