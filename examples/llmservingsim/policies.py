@@ -159,9 +159,7 @@ def k_candidate(b, m, idx):
     # 2: within the reused group, evict from the least frequently requested document, tail first.
     # 3: among never-reused blocks, a known private suffix (past the document's shared depth)
     #    goes before the blocks of a document seen only once.
-    # 5: frequency with GreedyDual aging: priority = clock + document frequency, so a document
-    #    that was popular long ago does not stay forever.
-    return (m.hits > 0, not is_private(m), m.h if m.hits else 0,
+    return (m.hits > 0, not is_private(m), doc_of(m).freq if m.hits else 0,
             -m.depth if m.hits else 0, idx)
 
 
@@ -237,7 +235,7 @@ def get_new_blocks(self, num_blocks):
         cached.sort(key=lambda t: t[0])
         for key, b, m in cached[:num_blocks - len(chosen)]:
             _record_eviction(b, m)
-            if POLICY.startswith("gdsf") or POLICY == "candidate":
+            if POLICY.startswith("gdsf"):
                 ctx.clock = max(ctx.clock, m.h)
             chosen.append(b)
     for b in chosen:
