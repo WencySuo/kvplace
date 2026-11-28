@@ -156,7 +156,8 @@ def k_oracle(b, m, idx):
 def k_candidate(b, m, idx):
     # The policy the autoresearch loop iterates on.
     # 1: blocks no later request has reused are evicted before reused ones, each group in LRU order.
-    return (m.hits > 0, idx)
+    # 2: within the reused group, evict from the least frequently requested document, tail first.
+    return (m.hits > 0, doc_of(m).freq if m.hits else 0, -m.depth if m.hits else 0, idx)
 
 
 POLICIES = {k[2:]: v for k, v in list(globals().items()) if k.startswith("k_")}
