@@ -16,6 +16,10 @@ speculative-decoding verification at HBM speed, and at what fan-out? Three stage
 Predictions without a GPU: `python -m kvdiag.bench_attn --dry-run && python -m kvdiag.plot`
 (rows carry status `predicted` and plot dashed).
 
+## DFlash simulation
+
+Run `python3 -m kvdiag.dflash_sim examples/dflash_batch.json --summary` for the two-request CPU replay, or `python3 -m kvdiag.dflash_gh200 validate` to check the batch-one timing model against archived GH200 data. Run `python3 -m kvdiag.dflash_server examples/dflash_server.json --kv-budget-mb 450 --summary` to replay arrivals under a physical KV cap. The execution API, assumptions and optional acceptance-trace collection are described in the [simulation guide](docs/dflash_sim.md).
+
 ## Setup
 
     uv venv --python 3.13 .venv && uv pip install -r requirements.txt     # Mac / CPU
