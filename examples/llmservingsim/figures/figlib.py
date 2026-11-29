@@ -117,6 +117,18 @@ class Plot:
     def text(self, px, py, s, cls="note", anchor="start", dx=0, dy=0):
         self.parts.append(f'<text class="{cls}" x="{self.x(px) + dx:.1f}" y="{self.y(py) + dy:.1f}" text-anchor="{anchor}">{esc(s)}</text>')
 
+    def category(self, cx, name):
+        for j, part in enumerate(name.split("\n")):
+            self.parts.append(f'<text class="tick" x="{self.x(cx):.1f}" y="{self.y(self.y0) + 18 + 14 * j:.1f}" text-anchor="middle">{part}</text>')
+
+    def row_label(self, y, name, x, muted=True):
+        style = "" if muted else ' style="fill:var(--ink2)"'
+        self.parts.append(f'<text class="tick" x="{x}" y="{self.y(y) + 4:.1f}" text-anchor="end"{style}>{name}</text>')
+
+    def whisker(self, cx, lo, hi):
+        x = self.x(cx)
+        self.parts.append(f'<line class="axis" style="stroke:var(--ink2)" x1="{x:.1f}" x2="{x:.1f}" y1="{self.y(lo):.1f}" y2="{self.y(hi):.1f}"/>')
+
     def raw(self, s):
         self.parts.append(s)
 

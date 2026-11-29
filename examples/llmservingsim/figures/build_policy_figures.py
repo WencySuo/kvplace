@@ -6,6 +6,7 @@ Reads results/llmservingsim/policies/{e1_capacity,e2_workload,e3_host}.jsonl and
 autoresearch loop log; writes docs/figures/eviction_study.html.
 """
 import json
+import math
 import statistics
 from collections import defaultdict
 from pathlib import Path
@@ -16,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 RES = ROOT / "results" / "llmservingsim" / "policies"
 LOOP = ROOT / "autoresearch" / "loop-261128-0400" / "loop-results.tsv"
 OUT = ROOT / "docs" / "figures" / "eviction_study.html"
-TOTAL_BLOCKS = 3072                      # 24 documents: 6 each of 64, 128, 128, 192 blocks
+TOTAL_BLOCKS = 3072
 
 NAMES = {
     "upstream": ("vLLM free-queue LRU", "neutral"),
@@ -34,22 +35,35 @@ KEY = [("neutral", "engine default"), ("s1", "published rule, re-implemented"),
        ("s2", "this work"), ("s3", "oracle bound")]
 
 
+CONFIG_KEYS = ("policy", "seed", "cap", "alpha", "shift", "link", "host_gb", "docs", "n", "rate")
+SEEDS = {11, 12, 13, 14, 15}
+REQUESTS = 600
+
+
 def load(name):
-    p = RES / f"{name}.jsonl"
-    rows = [json.loads(line) for line in open(p)] if p.exists() else []
-    return [r for r in rows if r.get("exit") == 0]
-
-
-def agg(rows, keys, field):
-    g = defaultdict(list)
+    """Rows of one experiment; refuses failed, short or duplicated runs instead of averaging them."""
+    with open(RES / f"{name}.jsonl") as f:
+        rows = [json.loads(line) for line in f]
+    seen = set()
     for r in rows:
-        g[tuple(r[k] for k in keys)].append(r[field])
-    return {k: (statistics.fmean(v), min(v), max(v), len(v)) for k, v in g.items()}
+        config = tuple(r[k] for k in CONFIG_KEYS)
+        if r["exit"] != 0 or r["finished"] != r["n"] or config in seen:
+            raise ValueError(f"{name}: failed, short or duplicate run {config}")
+        seen.add(config)
+    return rows
 
 
-def whisker(p, cx, lo, hi):
-    x = p.x(cx)
-    p.raw(f'<line class="axis" style="stroke:var(--ink2)" x1="{x:.1f}" x2="{x:.1f}" y1="{p.y(lo):.1f}" y2="{p.y(hi):.1f}"/>')
+def agg(rows, keys, field, seeds=SEEDS, requests=REQUESTS):
+    g = defaultdict(dict)
+    for r in rows:
+        if r["n"] != requests:
+            raise ValueError(f"expected {requests}-request runs, got {r['n']}")
+        g[tuple(r[k] for k in keys)][r["seed"]] = r[field]
+    for k, by_seed in g.items():
+        if set(by_seed) != seeds:
+            raise ValueError(f"{k}: seeds {sorted(by_seed)}, expected {sorted(seeds)}")
+    return {k: (statistics.fmean(v.values()), min(v.values()), max(v.values()), len(v))
+            for k, v in g.items()}
 
 
 def hbar_chart(items, xmax, xlabel, unit="", digits=1, label="", xmin=0):
@@ -59,7 +73,7 @@ def hbar_chart(items, xmax, xlabel, unit="", digits=1, label="", xmin=0):
     p = Plot(xmin, xmax, 0, n, h=h, left=268, right=58, top=6, bottom=40, yticks=[], xlabel=xlabel)
     for i, (name, cls, m, lo, hi) in enumerate(items):
         y = n - i - 0.5
-        p.raw(f'<text class="tick" x="260" y="{p.y(y) + 4:.1f}" text-anchor="end" style="fill:var(--ink2)">{name}</text>')
+        p.row_label(y, name, 260, muted=False)
         p.hbar(y, xmin, m, 14, cls, f"{name}\nmean {m:.{digits}f}{unit}, range {lo:.{digits}f}-{hi:.{digits}f} over seeds")
         p.raw(f'<line style="stroke:var(--ink);stroke-width:1.5" x1="{p.x(lo):.1f}" x2="{p.x(hi):.1f}" y1="{p.y(y):.1f}" y2="{p.y(y):.1f}"/>')
         p.text(hi, y, f"{m:.{digits}f}{unit}", cls="val", dx=8, dy=4)
@@ -79,8 +93,9 @@ def fig_hit(e1, n):
            f"{best_pub[0] * 100:.1f}%, the sharing-aware rule {ours * 100:.1f}%, and an oracle with the "
            f"future trace {orc * 100:.1f}%. The sharing-aware rule closes "
            f"{(ours - base) / (orc - base) * 100:.0f}% of the gap between the default and the oracle. "
-           f"Scoring any block by cost over idle time, as gap-tolerant systems do, is the worst choice "
-           f"here because a hole in a chained-hash prefix strands every block behind it.")
+           f"Scoring any block by cost over idle time, as gap-tolerant systems do, reaches "
+           f"{a[('cost_idle_hole',)][0] * 100:.1f}% against {a[('cost_idle',)][0] * 100:.1f}% for the same "
+           f"score restricted to tails, because a hole in a chained-hash prefix strands every block behind it.")
     data = table(["Policy", "Mean (%)", "Min", "Max"], [(i[0], f"{i[2]:.1f}", f"{i[3]:.1f}", f"{i[4]:.1f}") for i in items])
     return figure(n, "GPU prefix hit ratio by eviction policy.",
                   hbar_chart(items, 65, "Prompt tokens served from GPU-resident KV (%)", "%", label="Hit ratio by policy"),
@@ -98,12 +113,12 @@ def fig_capacity(e1, n):
     for pol, cls in show:
         pts = [(c / TOTAL_BLOCKS * 100, a[(pol, c)][0] * 100) for c in caps if (pol, c) in a]
         p.line(pts, cls)
-        for (x, y), c in zip(pts, caps):
-            p.dot(x, y, cls, f"{NAMES[pol][0]}\npool {c} blocks: {y:.1f}%")
+        for x, y in pts:
+            p.dot(x, y, cls, f"{NAMES[pol][0]}\npool {x:.0f}% of corpus: {y:.1f}%")
         ends.append((pts[-1][1], pts[-1][0], NAMES[pol][0]))
         rows.append((NAMES[pol][0], *[f"{y:.1f}" for _, y in pts]))
     prev = None
-    for y, x, name in sorted(ends, reverse=True):          # nudge end labels apart
+    for y, x, name in sorted(ends, reverse=True):
         yy = y if prev is None or prev - y >= 5 else prev - 5
         p.text(x, yy, name.split(" (")[0], dx=10, dy=4)
         prev = yy
@@ -141,7 +156,7 @@ def fig_ttft(e1, n):
             y = npol - i - 0.5
             if j == 0:
                 short = NAMES[k[0]][0].split(" (")[0]
-                p.raw(f'<text class="tick" x="182" y="{p.y(y) + 4:.1f}" text-anchor="end" style="fill:var(--ink2)">{short}</text>')
+                p.row_label(y, short, 182, muted=False)
             p.hbar(y, 0, a[k][0], 12, NAMES[k[0]][1], f"{NAMES[k[0]][0]}\n{title}: {a[k][0]:.1f} (range {a[k][1]:.1f}-{a[k][2]:.1f})")
             p.text(a[k][0], y, f"{a[k][0]:.0f}", cls="val", dx=6, dy=4)
         body.append(p.svg())
@@ -157,81 +172,75 @@ def fig_ttft(e1, n):
                   legend(KEY), table(["Policy", "Mean TTFT (ms)", "p95 TTFT (ms)"], data))
 
 
-def fig_workload(e1, e2, n):
-    base = [r for r in e1 if r["cap"] == 640]
-    groups = [("Zipf 0.6", [r for r in e2 if r["alpha"] == 0.6 and not r["shift"]]),
-              ("Zipf 0.9", base),
-              ("Zipf 1.2", [r for r in e2 if r["alpha"] == 1.2 and not r["shift"]]),
-              ("Zipf 0.9, popularity\nshifts midway", [r for r in e2 if r["shift"]])]
-    show = ["upstream", "lfu", "candidate", "oracle"]
-    p = Plot(0, len(groups), 0, 100, h=290, ylabel="GPU prefix hit ratio (%)", xticks=[], bottom=54)
+def grouped_bars(groups, show, field, colors, ymax, height, ylabel, width, pitch, scale=1, unit="%"):
+    """groups: [(name, rows)]; one bar per policy in `show` within each group."""
+    p = Plot(0, len(groups), 0, ymax, h=height, ylabel=ylabel, xticks=[], bottom=54)
     data = []
     for gi, (gname, rows) in enumerate(groups):
-        a = agg(rows, ["policy"], "gpu_hit")
-        for j, part in enumerate(gname.split("\n")):
-            p.raw(f'<text class="tick" x="{p.x(gi + 0.5):.1f}" y="{p.y(0) + 18 + 14 * j:.1f}" text-anchor="middle">{part}</text>')
+        a = agg(rows, ["policy"], field)
+        flat = gname.replace("\n", " ")
+        p.category(gi + 0.5, gname)
         vals = []
         for bi, pol in enumerate(show):
             if (pol,) not in a:
                 vals.append("")
                 continue
-            v = a[(pol,)][0] * 100
-            cx = gi + 0.5 + (bi - 1.5) * 0.17
-            p.bar(cx, v, 20, NAMES[pol][1], f"{gname.replace(chr(10), ' ')}\n{NAMES[pol][0]}: {v:.1f}%")
-            whisker(p, cx, a[(pol,)][1] * 100, a[(pol,)][2] * 100)
-            vals.append(f"{v:.1f}")
-        data.append((gname.replace("\n", " "), *vals))
-    return figure(n, "Sensitivity to document popularity.",
-                  svg(p.svg(), 290, label="Hit ratio under four popularity settings"),
+            mean, lo, hi, _ = (v * scale for v in a[(pol,)])
+            cx = gi + 0.5 + (bi - (len(show) - 1) / 2) * pitch
+            p.bar(cx, mean, width, colors[pol], f"{flat}\n{NAMES[pol][0]}: {mean:.1f}{unit}")
+            p.whisker(cx, lo, hi)
+            vals.append(f"{mean:.1f}")
+        data.append((flat, *vals))
+    return (svg(p.svg(), height, label=f"{ylabel} by configuration and policy"),
+            table(["Configuration", *[NAMES[s][0] for s in show]], data))
+
+
+def fig_workload(e1, e2, n):
+    groups = [("Zipf 0.6", [r for r in e2 if r["alpha"] == 0.6 and not r["shift"]]),
+              ("Zipf 0.9", [r for r in e1 if r["cap"] == 640]),
+              ("Zipf 1.2", [r for r in e2 if r["alpha"] == 1.2 and not r["shift"]]),
+              ("Zipf 0.9, popularity\nshifts midway", [r for r in e2 if r["shift"]])]
+    show = ["upstream", "lfu", "candidate", "oracle"]
+    colors = {s: NAMES[s][1] for s in show}
+    chart, data = grouped_bars(groups, show, "gpu_hit", colors, 100, 290, "GPU prefix hit ratio (%)",
+                               20, 0.17, scale=100)
+    leads = []
+    for gname, rows in groups:
+        a = agg(rows, ["policy"], "gpu_hit")
+        rival = max((k[0] for k in a if k[0] not in ("candidate", "oracle")), key=lambda pol: a[(pol,)][0])
+        leads.append(((a[("candidate",)][0] - a[(rival,)][0]) * 100, gname.replace("\n", " "), rival))
+    margins = "Its lead over the best other online rule is " + "; ".join(
+        f"{lead:.1f} points at {gname} (over {NAMES[rival][0]})" for lead, gname, rival in leads) + "."
+    return figure(n, "Sensitivity to document popularity.", chart,
                   "Hit ratio at 640 blocks as the popularity skew changes and when the popular set rotates "
                   "halfway through the trace. Within each group the bars are, left to right, the engine "
                   "default, LFU by document, the sharing-aware rule and the oracle; lines span five seeds. "
-                  "The sharing-aware rule leads the online policies in all four settings. Its margin is "
-                  "smallest when popularity shifts, where request counts collected before the shift mislead "
-                  "it for a while; a recency-based rule (one-hit demotion, not drawn) comes within about a "
-                  "point there.",
-                  legend([(NAMES[s][1], NAMES[s][0]) for s in show]),
-                  table(["Workload", *[NAMES[s][0] for s in show]], data))
+                  "The sharing-aware rule leads the online policies in all four settings. " + margins,
+                  legend([(colors[s], NAMES[s][0]) for s in show]), data)
 
 
 def fig_host(e1, e3, n):
     show = ["upstream", "lfu", "candidate", "host_first", "oracle"]
-    cols = {"upstream": "neutral", "lfu": "s1", "candidate": "s2", "host_first": "s4", "oracle": "s3"}
+    colors = {"upstream": "neutral", "lfu": "s1", "candidate": "s2", "host_first": "s4", "oracle": "s3"}
     groups = [("No host tier", [r for r in e1 if r["cap"] == 640])]
     for link, lname in (("pcie", "PCIe 13.5 GB/s"), ("nvlink", "NVLink-C2C 341 GB/s")):
         for gb, gname in ((2.0, "2 GB host"), (512.0, "512 GB host")):
             groups.append((f"{lname}\n{gname}", [r for r in e3 if r["link"] == link and r["host_gb"] == gb]))
-    hi = max(r["ttft_mean"] for _, rows in groups for r in rows) * 1.1
-    p = Plot(0, len(groups), 0, hi, h=300, ylabel="Mean TTFT (ms, stand-in)", xticks=[], bottom=54)
-    data = []
-    for gi, (gname, rows) in enumerate(groups):
-        a = agg(rows, ["policy"], "ttft_mean")
-        for j, part in enumerate(gname.split("\n")):
-            p.raw(f'<text class="tick" x="{p.x(gi + 0.5):.1f}" y="{p.y(0) + 18 + 14 * j:.1f}" text-anchor="middle">{part}</text>')
-        vals = []
-        for bi, pol in enumerate(show):
-            if (pol,) not in a:
-                vals.append("")
-                continue
-            v = a[(pol,)][0]
-            cx = gi + 0.5 + (bi - 2) * 0.15
-            p.bar(cx, v, 14, cols[pol], f"{gname.replace(chr(10), ', ')}\n{NAMES[pol][0]}: {v:.1f} ms")
-            whisker(p, cx, a[(pol,)][1], a[(pol,)][2])
-            vals.append(f"{v:.1f}")
-        data.append((gname.replace("\n", ", "), *vals))
-    return figure(n, "The host tier shrinks what an eviction policy can change.",
-                  svg(p.svg(), 300, label="Mean TTFT by host tier configuration and policy"),
+    ymax = max(r["ttft_mean"] for _, rows in groups for r in rows) * 1.1
+    chart, data = grouped_bars(groups, show, "ttft_mean", colors, ymax, 300, "Mean TTFT (ms, stand-in)",
+                               14, 0.15, unit=" ms")
+    return figure(n, "The host tier shrinks what an eviction policy can change.", chart,
                   "Mean time to first token at 640 GPU blocks with an inclusive host tier that evicted "
                   "prefixes are recalled from. A 2 GB host tier holds about a quarter of the corpus; 512 GB "
-                  "holds all of it. With the whole corpus on the host and a 341 GB/s link, every policy, the "
-                  "oracle included, lands on the same latency: a recall costs about a millisecond in "
+                  "holds all of it. The oracle here maximises GPU hits and ignores host copies, so with a host "
+                  "tier it is a reference point and not a bound. With the whole corpus on the host and a 341 GB/s "
+                  "link, every policy, the oracle included, lands on the same latency: a recall costs about a millisecond in "
                   "upstream's model, so which prefix stays on the GPU stops mattering. Policy differences "
                   "return when the host tier is small or the link is slow. Preferring victims that already "
                   "have a host copy, the rule aimed at the recall-against-recompute gap, did not help: it "
                   "is no better than LFU or the sharing-aware rule in any configuration. Upstream charges the recall "
                   "serially at admission and its host writes are free; both favour the host tier.",
-                  legend([(cols[s], NAMES[s][0]) for s in show]),
-                  table(["Configuration", *[NAMES[s][0] for s in show]], data))
+                  legend([(colors[s], NAMES[s][0]) for s in show]), data)
 
 
 def fig_loop(n):
@@ -248,7 +257,8 @@ def fig_loop(n):
         r["x"] = x
         x += 1
     vals = [r["metric"] for r in rows if r["metric"]]
-    p = Plot(-0.5, len(rows) - 0.5, 110, max(vals) + 3, h=270, ylabel="Mean TTFT on dev seeds (ms)",
+    oracle = agg(load("dev_oracle"), ["policy"], "ttft_mean", seeds={1, 2, 3})[("oracle",)][0]
+    p = Plot(-0.5, len(rows) - 0.5, math.floor(oracle / 10) * 10, max(vals) + 3, h=270, ylabel="Mean TTFT on dev seeds (ms)",
              xticks=[(r["x"], str(r["it"]) if r["it"] is not None else r["label"]) for r in rows],
              xlabel="Loop iteration")
     best, path = None, []
@@ -262,7 +272,7 @@ def fig_loop(n):
         p.dot(r["x"], r["metric"], "s2" if r["status"] in ("baseline", "keep") else "neutral",
               f"{r['status']}: {r['metric']:.1f} ms\n{r['desc']}")
     p.line(path, "s2", step=True)
-    p.hline(113.335, label="oracle 113.3")
+    p.hline(oracle, label=f"oracle {oracle:.1f}")
     data = table(["Iteration", "Metric (ms)", "Status", "Change"],
                  [(r["it"] if r["it"] is not None else "fork: " + r["label"], f"{r['metric']:.1f}" if r["metric"] else "", r["status"], r["desc"]) for r in rows], 1)
     return figure(n, "The search that produced the sharing-aware rule.",

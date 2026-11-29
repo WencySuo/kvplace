@@ -61,7 +61,7 @@ def fig_lanes():
                  xticks=None if last else [])
         p.raw(f'<text class="ptitle" x="64" y="{i * ph + 14}">{title}</text>')
         for r, cls, name, y in ((0, "s1", "a1", 1.45), (1, "s2", "a2", 0.55)):
-            p.raw(f'<text class="tick" x="56" y="{p.y(y) + 4:.1f}" text-anchor="end">{name}</text>')
+            p.row_label(y, name, 56)
             for a, b in iv.get(r, []):
                 p.rect(a, b, y, 16, cls, f"{name}, cap {cap}\nrunning {a:.0f}-{b:.0f} ms")
                 rows.append((cap, name, f"{a:.1f}", f"{b:.1f}"))
@@ -125,7 +125,7 @@ def fig_dflash():
         commit = e["accepted"] + 1
         width = e["verifier_width"]
         name = f"a{e['req'] + 1} round {e['round'] + 1}"
-        p.raw(f'<text class="tick" x="84" y="{p.y(y) + 4:.1f}" text-anchor="end">{name}</text>')
+        p.row_label(y, name, 84)
         p.hbar(y, 0, commit, 16, "s1", f"{name}\ncommitted {commit} of {width}", round_end=commit == width)
         if width > commit:
             p.raw(f'<rect class="bar soft" x="{p.x(commit) + 2:.1f}" y="{p.y(y) - 8:.1f}" '
@@ -159,8 +159,7 @@ def fig_ttft():
     for i, (name, v, cls) in enumerate(bars):
         p.bar(i + 0.5, v, 24, cls, f"{name.replace(chr(10), ' ')}\n{v:.2f} ms")
         p.text(i + 0.5, v, f"{v:.2f}", cls="val", anchor="middle", dy=-7)
-        for j, part in enumerate(name.split("\n")):
-            p.raw(f'<text class="tick" x="{p.x(i + 0.5):.1f}" y="{p.y(0) + 18 + 14 * j:.1f}" text-anchor="middle">{part}</text>')
+        p.category(i + 0.5, name)
     return figure(
         4, "What an evicted prefix costs the next request.",
         svg(p.svg(), 260, label="Time to first token for three prefix states"),

@@ -18,7 +18,7 @@ PROMPT = 2080
 def main():
     events = [json.loads(line) for line in open(sys.argv[1])]
     cfg = json.load(open(sys.argv[2]))
-    kv_before = {}      # (req, k) -> kv_before from the batch that scheduled the round
+    kv_before = {}
     seen = {}
     for e in events:
         if e["event"] == "batch":
@@ -31,7 +31,7 @@ def main():
     bad = 0
     print("req round | kv_before width cand commit reject | upstream: kv_before width cand commit reject")
     for rid, lengths in cfg["acceptance_lengths"].items():
-        out = 1                                    # first output token comes from prefill
+        out = 1
         limit = cfg["output_limit"][rid]
         for k, produced in enumerate(lengths):
             local = request_step(rid, PROMPT, out, limit, 16, produced,

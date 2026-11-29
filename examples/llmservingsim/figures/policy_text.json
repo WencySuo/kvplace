@@ -38,12 +38,12 @@
     ["LFU by document", "(document request count, deeper first)", "Classic; SGLang option"],
     ["GreedyDual frequency", "clock + document frequency x cost, deeper first", "RAGCache PGDSF"],
     ["Cost / idle, tail only", "1 / idle time per document, deeper first", "Pensieve, restricted to tails"],
-    ["Cost / idle, any block", "(1 + depth / 128) / idle time, with stranded blocks reclaimed next", "Pensieve, RandomCompute"],
+    ["Cost / idle, any block", "(1 + depth / 128) / idle time; blocks whose chain is already cut are reclaimed first", "Pensieve, RandomCompute"],
     ["Reuse probability", "(exp(-idle / mean gap of the document), deeper first)", "KVCache in the wild"],
     ["One-hit demotion", "(reused by a later request?, free-list position)", "S3-FIFO, as tested in 2609.28870"],
     ["Sharing-aware", "(known to be shared?, not a private suffix?, document request count, deeper first, free-list position). A block is known if a later request reused it, or if its document has been requested twice and the block lies within the depth those requests shared", "This work"],
     ["Host-backed first", "(private suffix first, then blocks with a host copy, then free-list position)", "This work, gap 2"],
-    ["Belady oracle", "Farthest next use in the future trace; never-used-again first", "Offline bound"]
+    ["Belady oracle", "Farthest next request, from the full trace, that has not been admitted yet; never-used-again first", "Offline reference (a bound without a host tier)"]
   ],
   "limits": [
     "Timing is a stand-in. Upstream has no Qwen3-8B entry, no GH200 profile and times a width-16 verifier call as width 1.",

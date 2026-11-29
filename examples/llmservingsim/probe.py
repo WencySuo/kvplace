@@ -41,7 +41,6 @@ def id_range(blocks):
     return [ids[0], ids[-1], len(ids)] if ids else []
 
 
-# ---- allocator: every allocation attempt, with required and free blocks ----
 Manager = kvm.TieredKVCacheManager
 _allocate = Manager.allocate_slots
 _can_fit = Manager.can_fit_full_sequence
@@ -82,7 +81,6 @@ def can_fit_full_sequence(self, req, new_computed_blocks=None,
 Manager.allocate_slots = allocate_slots
 Manager.can_fit_full_sequence = can_fit_full_sequence
 
-# ---- scheduler: batch membership, preemption, completion ----
 Scheduler = sched_mod.Scheduler
 _schedule = Scheduler.schedule
 _build = Scheduler._build_batch
@@ -117,7 +115,6 @@ def add_done(self, id, sys_id, finish):
     if batch is not None:
         before = {r.id: r.num_tokens_reached for r in batch.requests}
         if DFLASH and self.spec is not None:
-            # upstream draws once per request, in batch order, with no request identity
             self.spec._kvprobe_queue = [
                 r.id for r in batch.requests
                 if r.status != RequestStatus.FINISHED and batch.spec_scheduled.get(r.id, 0)]
@@ -135,7 +132,6 @@ Scheduler._build_batch = build_batch
 Scheduler._preempt_request = preempt_request
 Scheduler.add_done = add_done
 
-# ---- DFlash mode ----
 if DFLASH:
     from serving.core import spec_decode
 
@@ -149,25 +145,23 @@ if DFLASH:
         lengths = DFLASH["acceptance_lengths"].get(str(rid), [])
         k = _round.get(rid, 0)
         _round[rid] = k + 1
-        committed = lengths[k] if k < len(lengths) else 1
+        supplied = k < len(lengths)
+        committed = lengths[k] if supplied else 1
         accepted = max(0, min(committed - 1, n_draft))
         emit("verify_round", req=rid, round=k, draft_tokens=n_draft, verifier_width=n_draft + 1,
-             supplied_committed=committed, accepted=accepted, rejected=n_draft - accepted)
+             supplied_committed=committed, accepted=accepted, rejected=n_draft - accepted,
+             off_trace=not supplied or accepted < committed - 1)
         return accepted
 
     spec_decode.AcceptanceModel.draw = draw
 
     def draft_tokens_for(self, req):
-        # DFlash shortens the last block to the remaining output allowance;
-        # upstream always drafts N and discards the overshoot at commit.
         n = _draft_for(self, req)
         return max(0, min(n, req.output - req.num_tokens_reached)) if n else 0
 
     Scheduler._draft_tokens_for = draft_tokens_for
 
     if DFLASH.get("draft_kv_bytes_per_token"):
-        # Upstream sizes a block from target KV plus MTP-module KV. An external
-        # drafter enters at the same point: (sharded bytes, replicated bytes) per token.
         from serving.core import memory_model
 
         _parts = memory_model.MemoryModel._drafter_kv_parts
@@ -187,8 +181,6 @@ if DFLASH:
             table = DFLASH["draft_ms"]
             ms = table.get(str(n), table[max(table, key=int)])
             rows = list(data.rows)
-            # After the first compute row: the converter builds the batch's input
-            # load from row 0, and a zero-byte LOCAL load there stalls ASTRA-Sim.
             at = sum(1 for r in rows if r[0] in ("kv_load", "kv_evict")) + 1
             rows.insert(at, ("dflash_draft", str(int(ms * 1e6)), "LOCAL", "0", "LOCAL", "0",
                              "LOCAL", "0", "NONE", "0", rows[at - 1][10]))
@@ -198,7 +190,6 @@ if DFLASH:
         return data
 
     tg.generate_trace = generate_trace
-    # __main__ imports the name; patch any module that already bound it.
     for mod in list(sys.modules.values()):
         if mod is not None and getattr(mod, "generate_trace", None) is _generate:
             mod.generate_trace = generate_trace
