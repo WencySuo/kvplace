@@ -83,7 +83,7 @@ def fig_hit(e1, n):
            f"here because a hole in a chained-hash prefix strands every block behind it.")
     data = table(["Policy", "Mean (%)", "Min", "Max"], [(i[0], f"{i[2]:.1f}", f"{i[3]:.1f}", f"{i[4]:.1f}") for i in items])
     return figure(n, "GPU prefix hit ratio by eviction policy.",
-                  hbar_chart(items, 50, "Prompt tokens served from GPU-resident KV (%)", "%", label="Hit ratio by policy"),
+                  hbar_chart(items, 65, "Prompt tokens served from GPU-resident KV (%)", "%", label="Hit ratio by policy"),
                   cap, legend(KEY), data)
 
 
@@ -107,12 +107,20 @@ def fig_capacity(e1, n):
         yy = y if prev is None or prev - y >= 5 else prev - 5
         p.text(x, yy, name.split(" (")[0], dx=10, dy=4)
         prev = yy
+    g = lambda pol, c: a[(pol, c)][0] * 100
+    lo, hi = caps[0], caps[-1]
+    gaps = ", ".join(f"{g('candidate', c) - g('upstream', c):.1f}" for c in caps)
+    cap = (f"The same workload at four pool sizes, five seeds each. The sharing-aware rule has the highest "
+           f"mean hit ratio of the online policies at every size; its lead over the engine default is "
+           f"{gaps} points from the smallest pool to the largest. At the smallest pool it is "
+           f"indistinguishable from LFU by document ({g('candidate', lo):.1f}% against {g('lfu', lo):.1f}%). "
+           f"LFU alone does not hold up as the pool grows: at half the corpus it falls below the engine "
+           f"default ({g('lfu', hi):.1f}% against {g('upstream', hi):.1f}%). The distance to the oracle "
+           f"grows with pool size, from {g('oracle', lo) - g('candidate', lo):.1f} to "
+           f"{g('oracle', hi) - g('candidate', hi):.1f} points.")
     return figure(n, "Hit ratio against GPU pool size.",
                   svg(p.svg(), 280, label="Hit ratio versus pool size"),
-                  "The same workload at four pool sizes, five seeds each. The ordering of policies holds at "
-                  "every size, and the absolute gap to the engine default is widest when the pool holds a "
-                  "fifth to a third of the documents. At half the corpus the default has recovered most of "
-                  "the difference, since little is evicted at all.",
+                  cap,
                   legend([(c, NAMES[pol][0], "line") for pol, c in show]),
                   table(["Policy", *[f"{c} blocks (%)" for c in caps]], rows))
 
@@ -121,19 +129,19 @@ def fig_ttft(e1, n):
     rows = [r for r in e1 if r["cap"] == 640]
     m, q = agg(rows, ["policy"], "ttft_mean"), agg(rows, ["policy"], "ttft_p95")
     order = sorted(m, key=lambda k: m[k][0])
-    W2 = 352
+    W2 = 332
     body, data = [], []
     for j, (title, a) in enumerate((("Mean TTFT (ms)", m), ("95th-percentile TTFT (ms)", q))):
         hi = max(v[2] for v in a.values()) * 1.18
         npol = len(order)
-        p = Plot(0, hi, 0, npol, h=40 + 24 * npol, w=W2 + (150 if j == 0 else 0), ox=0 if j == 0 else W2 + 150 + 16,
-                 left=150 if j == 0 else 8, right=44, top=22, bottom=18, yticks=[], xticks=[])
+        p = Plot(0, hi, 0, npol, h=40 + 24 * npol, w=W2 + (190 if j == 0 else 0), ox=0 if j == 0 else W2 + 190 + 16,
+                 left=190 if j == 0 else 8, right=44, top=22, bottom=18, yticks=[], xticks=[])
         p.raw(f'<text class="ptitle" x="{p.ox + p.l}" y="14">{title}</text>')
         for i, k in enumerate(order):
             y = npol - i - 0.5
             if j == 0:
                 short = NAMES[k[0]][0].split(" (")[0]
-                p.raw(f'<text class="tick" x="142" y="{p.y(y) + 4:.1f}" text-anchor="end" style="fill:var(--ink2)">{short}</text>')
+                p.raw(f'<text class="tick" x="182" y="{p.y(y) + 4:.1f}" text-anchor="end" style="fill:var(--ink2)">{short}</text>')
             p.hbar(y, 0, a[k][0], 12, NAMES[k[0]][1], f"{NAMES[k[0]][0]}\n{title}: {a[k][0]:.1f} (range {a[k][1]:.1f}-{a[k][2]:.1f})")
             p.text(a[k][0], y, f"{a[k][0]:.0f}", cls="val", dx=6, dy=4)
         body.append(p.svg())
@@ -141,7 +149,7 @@ def fig_ttft(e1, n):
         data.append((NAMES[k[0]][0], f"{m[k][0]:.1f}", f"{q[k][0]:.1f}"))
     base, ours = m[("upstream",)][0], m[("candidate",)][0]
     return figure(n, "Time to first token under each policy (stand-in timing).",
-                  svg("".join(body), 40 + 24 * len(order), w=W2 * 2 + 150 + 16, label="Mean and p95 TTFT by policy"),
+                  svg("".join(body), 40 + 24 * len(order), w=W2 * 2 + 190 + 16, label="Mean and p95 TTFT by policy"),
                   f"Mean and 95th-percentile time to first token for the runs of Figure 1. The sharing-aware "
                   f"rule lowers the mean from {base:.0f} ms to {ours:.0f} ms ({(1 - ours / base) * 100:.1f}%). "
                   "These times use upstream's Llama-3.1-8B on RTXPRO6000 profile and an assumed 8 to 10 ms "
@@ -178,8 +186,10 @@ def fig_workload(e1, e2, n):
                   "Hit ratio at 640 blocks as the popularity skew changes and when the popular set rotates "
                   "halfway through the trace. Within each group the bars are, left to right, the engine "
                   "default, LFU by document, the sharing-aware rule and the oracle; lines span five seeds. "
-                  "Frequency is a strong signal for shared documents, unlike the chat and agent traces in "
-                  "the literature, and it costs little when popularity shifts.",
+                  "The sharing-aware rule leads the online policies in all four settings. Its margin is "
+                  "smallest when popularity shifts, where request counts collected before the shift mislead "
+                  "it for a while; a recency-based rule (one-hit demotion, not drawn) comes within about a "
+                  "point there.",
                   legend([(NAMES[s][1], NAMES[s][0]) for s in show]),
                   table(["Workload", *[NAMES[s][0] for s in show]], data))
 
@@ -216,7 +226,9 @@ def fig_host(e1, e3, n):
                   "holds all of it. With the whole corpus on the host and a 341 GB/s link, every policy, the "
                   "oracle included, lands on the same latency: a recall costs about a millisecond in "
                   "upstream's model, so which prefix stays on the GPU stops mattering. Policy differences "
-                  "return when the host tier is small or the link is slow. Upstream charges the recall "
+                  "return when the host tier is small or the link is slow. Preferring victims that already "
+                  "have a host copy, the rule aimed at the recall-against-recompute gap, did not help: it "
+                  "is no better than LFU or the sharing-aware rule in any configuration. Upstream charges the recall "
                   "serially at admission and its host writes are free; both favour the host tier.",
                   legend([(cols[s], NAMES[s][0]) for s in show]),
                   table(["Configuration", *[NAMES[s][0] for s in show]], data))
@@ -228,15 +240,16 @@ def fig_loop(n):
         f = line.rstrip("\n").split("\t")
         if len(f) >= 9 and f[0].isdigit():
             rows.append(dict(it=int(f[0]), metric=float(f[3]), status=f[7], desc=f[8]))
-        elif len(f) >= 9 and f[7].startswith("fork"):
-            rows.append(dict(it=None, metric=float(f[3]) if f[3] not in ("-", "") else None, status=f[7], desc=f[8]))
+        elif len(f) >= 9 and f[0] in ("fork-1", "fork-2"):
+            rows.append(dict(it=None, label="random" if f[0] == "fork-1" else "guided",
+                             metric=float(f[3]), status="keep" if f[0] == "fork-2" else "fork", desc=f[8]))
     x = 0
     for r in rows:
         r["x"] = x
         x += 1
     vals = [r["metric"] for r in rows if r["metric"]]
     p = Plot(-0.5, len(rows) - 0.5, 110, max(vals) + 3, h=270, ylabel="Mean TTFT on dev seeds (ms)",
-             xticks=[(r["x"], str(r["it"]) if r["it"] is not None else "fork") for r in rows],
+             xticks=[(r["x"], str(r["it"]) if r["it"] is not None else r["label"]) for r in rows],
              xlabel="Loop iteration")
     best, path = None, []
     for r in rows:
@@ -251,14 +264,18 @@ def fig_loop(n):
     p.line(path, "s2", step=True)
     p.hline(113.335, label="oracle 113.3")
     data = table(["Iteration", "Metric (ms)", "Status", "Change"],
-                 [(r["it"] if r["it"] is not None else "fork", f"{r['metric']:.1f}" if r["metric"] else "", r["status"], r["desc"]) for r in rows], 1)
+                 [(r["it"] if r["it"] is not None else "fork: " + r["label"], f"{r['metric']:.1f}" if r["metric"] else "", r["status"], r["desc"]) for r in rows], 1)
     return figure(n, "The search that produced the sharing-aware rule.",
                   svg(p.svg(), 270, label="Loop metric by iteration"),
                   "Each point is one change to the eviction key, scored by mean TTFT over three development "
-                  "seeds; orange points were kept and grey points reverted. The step line is the best rule so "
-                  "far. Fork rows are fresh-context branches started from the incumbent. Figures 1 to 5 use "
-                  "five different seeds, so the reported gains are not tuned to the data they are measured on.",
-                  legend([("s2", "kept", "dot"), ("neutral", "discarded or fork branch", "dot")]), data)
+                  "seeds; orange points were kept and grey points reverted or not selected. The step line is "
+                  "the best rule so far, and the horizontal line is the oracle on the same seeds. After two "
+                  "consecutive discards the loop forked two fresh-context branches from the incumbent, one "
+                  "free to try anything and one given a specific hypothesis; the guided branch won and was "
+                  "merged. The three changes tried after it were all discarded, so the search stopped "
+                  "improving well short of the oracle. Figures 1 to 5 use five different seeds, so the "
+                  "reported gains are not tuned to the data they are measured on.",
+                  legend([("s2", "kept", "dot"), ("neutral", "discarded or not selected", "dot")]), data)
 
 
 def main():
