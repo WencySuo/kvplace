@@ -1,0 +1,348 @@
+\documentclass[17pt,aspectratio=169]{beamer}
+\geometry{papersize={10in,5.625in}}
+\usepackage[T1]{fontenc}
+\usefonttheme{serif}
+\usepackage{newpxtext}
+\usepackage{newpxmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\pgfplotsset{swatch legend/.style={legend image code/.code={\fill[##1] (0,-0.07in) rectangle (0.16in,0.07in);}}}
+
+\usetheme{default}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}{}
+\setbeamertemplate{headline}{}
+\setbeamercolor{background canvas}{bg=white}
+\setbeamercolor{normal text}{fg=black}
+\setbeamercolor{frametitle}{fg=black,bg=white}
+\setbeamercolor{framesubtitle}{fg=black!65}
+\setbeamercolor{title}{fg=black}
+\setbeamercolor{subtitle}{fg=black!65}
+\setbeamercolor{itemize item}{fg=black}
+\setbeamercolor{enumerate item}{fg=black}
+\setbeamerfont{frametitle}{size=\LARGE,series=\bfseries}
+\setbeamerfont{framesubtitle}{size=\normalsize}
+\setbeamerfont{title}{size=\huge,series=\bfseries}
+\setbeamerfont{subtitle}{size=\Large}
+\setbeamertemplate{itemize item}{\textbullet}
+\setbeamertemplate{enumerate item}{\insertenumlabel.}
+\setbeamersize{text margin left=0.6in,text margin right=0.6in}
+\setbeamertemplate{frametitle}{%
+  \vspace{0.32in}%
+  {\usebeamerfont{frametitle}\usebeamercolor[fg]{frametitle}\insertframetitle\par}%
+  \vspace{0.06in}%
+  {\usebeamerfont{framesubtitle}\usebeamercolor[fg]{framesubtitle}\insertframesubtitle\par}%
+  \vspace{0.04in}}
+\setlength{\leftmargini}{1.2em}
+
+\definecolor{base}{HTML}{9AA0A6}
+\definecolor{pub}{HTML}{4C78A8}
+\definecolor{pubb}{HTML}{A6C3E0}
+\definecolor{ours}{HTML}{E4572E}
+\definecolor{oursb}{HTML}{F2AE98}
+\definecolor{oracle}{HTML}{2B2B2B}
+
+\newcommand{\gap}{\vspace{0.6em}}
+\newcolumntype{W}{>{\raggedleft\arraybackslash}p{1.7in}}
+
+\begin{document}
+
+\begin{frame}[plain]
+  \vfill
+  {\usebeamerfont{title}Which prefix to evict when documents are shared\par}
+  \vspace{0.3in}
+  {\usebeamerfont{subtitle}\usebeamercolor[fg]{subtitle}A simulation study of KV-cache eviction for shared-document workloads\par}
+  \vfill
+\end{frame}
+
+\begin{frame}
+  \frametitle{GPU memory fills with KV cache, not weights}
+  \framesubtitle{When it is full, the server must choose which cached prefix to drop}
+  \begin{itemize}
+    \item The KV cache holds the attention keys and values of every token already processed: 2.4 GB per 16K-token sequence on Qwen3-8B.
+    \item Requests about the same document can reuse its KV (a hit). If it was evicted, the document is recomputed (a miss).
+    \item Our project targets the GH200, where host memory can hold evicted KV behind a fast link.
+  \end{itemize}
+  \vspace{0.5em}
+  \centering
+  \begin{tikzpicture}[x=0.42in,y=0.36in,font=\small]
+    \foreach \i in {0,...,7} {\fill[pub] (\i+0.04,1.25) rectangle (\i+0.96,1.95);}
+    \foreach \i in {8,9} {\fill[oursb] (\i+0.04,1.25) rectangle (\i+0.96,1.95);}
+    \foreach \i in {8,9} {\fill[oursb] (\i+0.04,0.25) rectangle (\i+0.96,0.95);}
+    \node[anchor=east] at (-0.1,1.6) {Request A};
+    \node[anchor=east] at (-0.1,0.6) {Request B};
+    \draw[black!60, line width=0.8pt] (0.04,0.6) -- (7.96,0.6);
+    \node[fill=white, inner sep=3pt] at (4,0.6) {reuses the same document blocks};
+    \node[anchor=west] at (10.2,1.6) {question + output, private to A};
+    \node[anchor=west] at (10.2,0.6) {question + output, private to B};
+    \node[anchor=south] at (4,2.0) {document blocks, shared};
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Question}
+  \framesubtitle{Which blocks should a vLLM-style pool evict when many requests share documents?}
+  \begin{enumerate}
+    \item Does any published eviction rule beat the vLLM default on this workload? \gap
+    \item Does telling shared document blocks from private blocks help further? \gap
+    \item Does the choice still matter once a fast host tier holds the evicted KV?
+  \end{enumerate}
+  \gap\gap
+  \textbf{GPU hit ratio}, the main metric: the share of prompt tokens whose KV is already on the GPU when the request is admitted.
+\end{frame}
+
+\begin{frame}
+  \frametitle{How existing systems choose a victim}
+  \framesubtitle{Most rank by recency, frequency or recompute cost; two treat shared prefixes differently}
+  \small
+  \begin{tabular}{@{}p{2.5in}p{6.0in}@{}}
+    \toprule
+    System & Victim rule \\
+    \midrule
+    vLLM prefix caching & Least recently freed block; a request's last blocks go first \\
+    SGLang RadixAttention & Least recently used leaf with no lock \\
+    Pensieve & Lowest recompute cost over idle time; leading chunks first \\
+    RAGCache & Clock + frequency $\times$ cost / size (GreedyDual) \\
+    Marconi & Recency + $\alpha$ $\times$ compute saved per byte \\
+    KVCache in the wild & Fitted reuse probability at the current idle time \\
+    Penelope & LRU picks a history, then evicts after the shared prefix \\
+    KVFlow & Farthest next use in the agent graph; varying suffixes first \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}
+  \frametitle{What this study tests}
+  \framesubtitle{A rule for chained-hash pools that separates shared from private blocks}
+  \begin{itemize}
+    \item \textbf{Shared against private blocks.} Evict blocks with no evidence of sharing first. \gap
+    \item \textbf{Interior evictions.} In a chained-hash pool a hole strands every later block. We compare a cost-over-idle rule with and without them. \gap
+    \item \textbf{Host copies.} Prefer victims that already have a copy in host memory. \gap
+    \item \textbf{Not varied:} speculative decoding (DFlash) is on in every run, so its effect is not isolated.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Setup}
+  \framesubtitle{The simulator ranks eviction policies. It does not give GH200 latencies.}
+  \begin{itemize}
+    \item Upstream LLMServingSim, unmodified. Its pool follows vLLM: 16-token blocks, each hashed with its prefix (chained hashes).
+    \item 24 documents of 1,024, 2,048 or 3,072 tokens; Zipf popularity (skew 0.9); 4 requests per second
+    \item Request = document + 32-token question + 48 to 96 output tokens. Question and output blocks are never reused.
+    \item GPU pool of 640 blocks, 21\% of the KV of all documents
+    \item 5 evaluation seeds of 600 requests; the new rule was tuned on 3 other seeds
+    \item Times use a stand-in profile (Llama-3.1-8B on RTXPRO6000)
+  \end{itemize}
+\end{frame}
+
+\begin{frame}
+  \frametitle{The sharing-aware rule}
+  \framesubtitle{Evict blocks with no evidence of sharing first}
+  Among blocks that no request holds, evict in this order:
+  \begin{enumerate}
+    \item Blocks not known to be shared: private suffix blocks first, then the least recently freed
+    \item Known shared blocks of the least-requested documents
+    \item Among equally requested documents, the deepest block in its prefix
+  \end{enumerate}
+  \gap
+  A block is \textbf{known to be shared} if a later request reused it, or if its document has been requested at least twice and the block is no deeper than the deepest block a request reused. A \textbf{private suffix} block lies past that depth.
+\end{frame}
+
+\begin{frame}
+  \frametitle{How the rule was found}
+  \framesubtitle{An LLM-driven search on 3 development seeds, scored by mean time to first token (TTFT)}
+  \centering
+  \small
+  \begin{tabular}{@{}p{6.4in}W@{}}
+    \toprule
+    Change kept & Mean TTFT (ms) \\
+    \midrule
+    Start: LRU over free cached blocks & 136.5 \\
+    Evict never-reused blocks before reused ones & 131.4 \\
+    Order the reused group by document frequency, deepest first & 129.3 \\
+    Evict known private suffix blocks before once-seen documents & 128.7 \\
+    Classify shared and private blocks from document history & 126.1 \\
+    \midrule
+    Offline oracle on the same seeds & 108.9 \\
+    \bottomrule
+  \end{tabular}
+
+  \gap
+  \normalsize\raggedright
+  Eight other changes were tried and not kept. All results that follow use 5 different seeds.
+\end{frame}
+
+\begin{frame}
+  \frametitle{GPU hit ratio at 640 blocks}
+  \framesubtitle{45.1\%, against 42.6\% for LFU and 36.6\% for the vLLM default; ahead on all 5 seeds}
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      xbar, bar shift=0pt, bar width=0.17in,
+      scale only axis, width=4.5in, height=2.75in,
+      xmin=0, xmax=64, xtick={0,10,...,60},
+      xlabel={GPU hit ratio (\%); lines span the 5 seeds},
+      ytick={1,...,9},
+      yticklabels={
+        {Cost / idle, any block (RandomCompute style)},
+        {Reuse probability (KVCache in the wild)},
+        {Cost / idle, tail only (Pensieve style)},
+        {vLLM default},
+        {One-hit demotion (S3-FIFO style)},
+        {GreedyDual frequency (RAGCache style)},
+        {LFU by document},
+        {Sharing-aware (this work)},
+        {Offline oracle}},
+      ymin=0.4, ymax=9.6,
+      axis x line*=bottom, axis y line*=left,
+      y axis line style={draw=none}, ytick style={draw=none},
+      tick label style={font=\small}, label style={font=\small},
+      error bars/x dir=both, error bars/x explicit,
+      error bars/error bar style={black, line width=1pt},
+      error bars/error mark options={black, line width=1pt, mark size=3pt, rotate=90},
+    ]
+      \addplot[fill=base, draw=none] coordinates {(36.6,4) -= (5.3,0) += (5.1,0)};
+      \addplot[fill=pub, draw=none] coordinates {
+        (31.1,1) -= (3.6,0) += (2.9,0) (31.2,2) -= (4.0,0) += (2.8,0) (36.3,3) -= (5.0,0) += (5.7,0)
+        (40.6,5) -= (5.7,0) += (4.4,0) (41.0,6) -= (5.5,0) += (5.8,0) (42.6,7) -= (5.2,0) += (5.4,0)};
+      \addplot[fill=ours, draw=none] coordinates {(45.1,8) -= (4.7,0) += (5.8,0)};
+      \addplot[fill=oracle, draw=none] coordinates {(51.8,9) -= (4.4,0) += (5.9,0)};
+      \node[anchor=west, font=\small] at (axis cs:34.0,1) {31.1};
+      \node[anchor=west, font=\small] at (axis cs:34.0,2) {31.2};
+      \node[anchor=west, font=\small] at (axis cs:42.0,3) {36.3};
+      \node[anchor=west, font=\small] at (axis cs:41.7,4) {36.6};
+      \node[anchor=west, font=\small] at (axis cs:45.0,5) {40.6};
+      \node[anchor=west, font=\small] at (axis cs:46.8,6) {41.0};
+      \node[anchor=west, font=\small] at (axis cs:48.0,7) {42.6};
+      \node[anchor=west, font=\small] at (axis cs:50.9,8) {\textbf{45.1}};
+      \node[anchor=west, font=\small] at (axis cs:57.7,9) {51.8};
+    \end{axis}
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}
+  \frametitle{GPU hit ratio against pool size}
+  \framesubtitle{Highest online policy at every size; the runner-up changes with pool size}
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      scale only axis, width=4.9in, height=2.35in,
+      xmin=8, xmax=54, ymin=0, ymax=100,
+      xtick={12.5,20.8,33.3,50}, xticklabels={12.5\%,20.8\%,33.3\%,50\%},
+      xlabel={GPU pool size (share of the KV of all documents)},
+      ylabel={GPU hit ratio (\%)},
+      axis x line*=bottom, axis y line*=left,
+      ymajorgrids, grid style={black!12},
+      tick label style={font=\small}, label style={font=\small},
+      legend style={at={(1.04,0.5)}, anchor=west, draw=none, font=\small, legend cell align=left},
+      every axis plot/.append style={line width=1.6pt, mark size=3pt},
+    ]
+      \addplot[color=oracle, mark=*] coordinates {(12.5,34.0) (20.8,51.8) (33.3,69.4) (50,81.4)};
+      \addplot[color=ours, mark=*] coordinates {(12.5,29.7) (20.8,45.1) (33.3,59.1) (50,71.0)};
+      \addplot[color=pubb, mark=*] coordinates {(12.5,27.0) (20.8,40.6) (33.3,55.5) (50,68.1)};
+      \addplot[color=base, mark=*] coordinates {(12.5,24.6) (20.8,36.6) (33.3,50.4) (50,64.9)};
+      \addplot[color=pub, mark=*] coordinates {(12.5,29.3) (20.8,42.6) (33.3,51.2) (50,56.2)};
+      \legend{Offline oracle, Sharing-aware (this work), One-hit demotion, vLLM default, LFU by document}
+    \end{axis}
+  \end{tikzpicture}
+
+  \raggedright
+  \vspace{0.3em}Ahead on all 5 seeds, except 4 of 5 against LFU at the smallest pool.
+\end{frame}
+
+\begin{frame}
+  \frametitle{Sensitivity to document popularity}
+  \framesubtitle{Ahead of every other online rule on all 5 seeds in each setting, by 1.0 to 3.5 points}
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      ybar=1pt, bar width=0.2in,
+      scale only axis, width=7.6in, height=2.5in,
+      ymin=0, ymax=80, ytick={0,20,...,80},
+      ylabel={GPU hit ratio (\%)},
+      symbolic x coords={a,b,c,d}, xtick=data,
+      xticklabels={Zipf 0.6, Zipf 0.9, Zipf 1.2, {Zipf 0.9, popularity\\shifts midway}},
+      xticklabel style={align=center},
+      enlarge x limits=0.16,
+      axis x line*=bottom, axis y line*=left,
+      ymajorgrids, grid style={black!12},
+      tick label style={font=\small}, label style={font=\small},
+      legend style={at={(0.5,1.03)}, anchor=south, draw=none, font=\small, legend columns=5, /tikz/every even column/.append style={column sep=0.08in}},
+      area legend,
+      error bars/y dir=both, error bars/y explicit,
+      error bars/error bar style={black, line width=0.9pt},
+      error bars/error mark options={black, line width=0.9pt, mark size=2.5pt},
+    ]
+      \addplot[fill=base, draw=none] coordinates {(a,26.5) -= (0,1.8) += (0,2.5) (b,36.6) -= (0,5.3) += (0,5.1) (c,50.5) -= (0,8.3) += (0,7.4) (d,36.4) -= (0,2.7) += (0,1.7)};
+      \addplot[fill=pub, draw=none] coordinates {(a,31.7) -= (0,3.1) += (0,1.8) (b,42.6) -= (0,5.2) += (0,5.4) (c,52.7) -= (0,9.8) += (0,9.3) (d,40.1) -= (0,3.1) += (0,2.4)};
+      \addplot[fill=pubb, draw=none] coordinates {(a,28.4) -= (0,3.7) += (0,3.2) (b,40.6) -= (0,5.7) += (0,4.4) (c,53.9) -= (0,8.0) += (0,8.1) (d,40.7) -= (0,3.7) += (0,1.7)};
+      \addplot[fill=ours, draw=none] coordinates {(a,32.7) -= (0,3.0) += (0,1.9) (b,45.1) -= (0,4.7) += (0,5.8) (c,57.4) -= (0,7.1) += (0,8.5) (d,41.8) -= (0,2.8) += (0,2.1)};
+      \addplot[fill=oracle, draw=none] coordinates {(a,42.4) -= (0,2.8) += (0,1.4) (b,51.8) -= (0,4.4) += (0,5.9) (c,63.2) -= (0,6.4) += (0,7.0) (d,51.8) -= (0,2.5) += (0,2.8)};
+      \legend{vLLM default, LFU by document, One-hit demotion, Sharing-aware, Offline oracle}
+    \end{axis}
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Time to first token and the host tier}
+  \framesubtitle{No host tier: 13 ms below the default. Every document on a fast host: a tie.}
+  \centering
+  \begin{tikzpicture}
+    \begin{axis}[
+      ybar=1pt, bar width=0.17in,
+      scale only axis, width=7.6in, height=2.0in,
+      ymin=0, ymax=140, ytick={0,40,80,120},
+      ylabel={Mean TTFT (ms)},
+      symbolic x coords={a,b,c,d,e}, xtick=data,
+      xticklabels={{No host tier}, {PCIe\\2 GB host}, {PCIe\\512 GB host}, {NVLink\\2 GB host}, {NVLink\\512 GB host}},
+      xticklabel style={align=center},
+      enlarge x limits=0.13,
+      axis x line*=bottom, axis y line*=left,
+      ymajorgrids, grid style={black!12},
+      tick label style={font=\small}, label style={font=\small},
+      legend style={at={(0.5,1.03)}, anchor=south, draw=none, font=\small, legend columns=5, /tikz/every even column/.append style={column sep=0.06in}},
+      area legend,
+      error bars/y dir=both, error bars/y explicit,
+      error bars/error bar style={black, line width=0.9pt},
+      error bars/error mark options={black, line width=0.9pt, mark size=2.5pt},
+    ]
+      \addplot[fill=base, draw=none] coordinates {(a,124.4) -= (0,4.7) += (0,6.4) (b,114.3) -= (0,4.7) += (0,4.4) (c,62.8) -= (0,1.6) += (0,1.8) (d,111.0) -= (0,6.1) += (0,4.8) (e,44.9) -= (0,1.6) += (0,2.4)};
+      \addplot[fill=pub, draw=none] coordinates {(a,114.9) -= (0,5.0) += (0,4.6) (b,103.3) -= (0,8.4) += (0,6.1) (c,61.0) -= (0,1.5) += (0,1.9) (d,99.6) -= (0,9.5) += (0,6.1) (e,44.9) -= (0,1.7) += (0,2.4)};
+      \addplot[fill=ours, draw=none] coordinates {(a,111.3) -= (0,6.6) += (0,5.8) (b,100.7) -= (0,9.4) += (0,5.6) (c,59.9) -= (0,1.9) += (0,2.4) (d,97.3) -= (0,10.5) += (0,5.9) (e,44.9) -= (0,1.5) += (0,2.5)};
+      \addplot[fill=oursb, draw=none] coordinates {(b,105.7) -= (0,8.6) += (0,6.3) (c,63.5) -= (0,1.5) += (0,1.9) (d,100.9) -= (0,9.4) += (0,8.0) (e,45.0) -= (0,1.7) += (0,2.4)};
+      \addplot[fill=oracle, draw=none] coordinates {(a,100.8) -= (0,6.3) += (0,5.5) (b,96.2) -= (0,7.2) += (0,4.5) (c,57.8) -= (0,1.7) += (0,2.3) (d,94.8) -= (0,7.5) += (0,4.3) (e,44.9) -= (0,1.5) += (0,2.5)};
+      \legend{vLLM default, LFU, Sharing-aware, Host-backed first, Oracle (GPU hits only)}
+    \end{axis}
+  \end{tikzpicture}
+
+  \raggedright
+  \vspace{0.3em}PCIe is 13.5 GB/s, NVLink 341 GB/s. 2 GB of host memory holds about a quarter of the documents; 512 GB holds all. Timing is a stand-in, and about 70\% of it is queueing.
+\end{frame}
+
+\begin{frame}
+  \frametitle{Limits}
+  \framesubtitle{The rule relies on private blocks being dead, which holds only for single-turn requests}
+  \begin{itemize}
+    \item \textbf{Single-turn, synthetic workload.} In a multi-turn workload question and output blocks are reused, and the rule would need a session signal.
+    \item \textbf{Baselines} are untuned re-implementations in the style of each paper. LFU counts requests per document.
+    \item \textbf{Evaluation seeds} come from the same generator as the tuning seeds. Only popularity and pool size were varied.
+    \item \textbf{Timing} is a stand-in, and one arrival rate was tested. The host tier is optimistic: writes are free and a recall is one serial copy.
+    \item \textbf{The oracle} is a greedy farthest-next-use reference, not a proven bound.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Summary}
+  \framesubtitle{On shared-document QA, separating shared from private blocks adds 0.4 to 3.6 points of GPU hit ratio over the best re-implemented rule}
+  \begin{itemize}
+    \item At 640 blocks: 36.6\% vLLM default, 42.6\% best re-implemented rule (LFU), \textbf{45.1\% sharing-aware}, 51.8\% offline oracle. Ahead on all 5 seeds.
+    \item Highest of the online policies at all four pool sizes and all four popularity settings.
+    \item A cost-over-idle rule that may evict interior blocks scores 5 points below its tail-only version (31.1\% against 36.3\%, all 5 seeds).
+    \item With every document on the host at 341 GB/s, the eviction policy stops mattering in this simulator. Preferring host-backed victims did not help.
+    \item Untested: multi-turn reuse of private blocks, other arrival rates, real GH200 timing.
+  \end{itemize}
+\end{frame}
+
+\end{document}
